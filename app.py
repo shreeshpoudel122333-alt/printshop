@@ -1,5 +1,5 @@
 """Print shop: customer scans QR, uploads, pays; shop confirms, then prints."""
-import io, json, os, secrets, shutil, sqlite3, time, uuid
+import io, json, os, re, secrets, shutil, sqlite3, time, uuid
 from functools import wraps
 from pathlib import Path
 
@@ -31,6 +31,20 @@ DEFAULTS = {
     "price_bg_removal": 20,
     "delete_after_days": 3,
     "model": "u2net",
+    "main_color": "#1d4ed8",
+    "page_color": "#f3f5f9",
+    "heading": "",
+    "welcome_text": "",
+    "notice": "",
+    "footer_text": "",
+    "poster_title": "Scan to print",
+    "closed_message": "We are not taking online orders right now.",
+    "accept_orders": True,
+    "allow_cash": True,
+    "offer_bg": True,
+    "offer_passport": True,
+    "show_prices": True,
+    "show_note": True,
 }
 cfg = dict(DEFAULTS)
 if CFG_FILE.exists():
@@ -175,13 +189,15 @@ def admin_only(view):
 
 @app.context_processor
 def common():
-    return {"cfg": cfg, "bg_enabled": BG_ENABLED}
+    return {"cfg": cfg, "bg_enabled": BG_ENABLED and cfg["offer_bg"], "has_logo": (HOME_DIR / "logo.png").exists()}
 
 
 @app.route("/", methods=["GET", "POST"])
 def home():
     if request.method == "GET":
         return render_template("home.html", error=None)
+    if not cfg["accept_orders"]:
+        return render_template("home.html", error=None), 403
     cleanup()
     files = [f for f in request.files.getlist("files") if f.filename]
     phone = request.form.get("phone", "").strip()[:20]
@@ -191,8 +207,8 @@ def home():
         "copies": whole(request.form.get("copies"), 100),
         "word_pages": whole(request.form.get("word_pages"), 500),
         "colour": "color" if request.form.get("colour") == "color" else "bw",
-        "photo_type": "passport" if request.form.get("photo_type") == "passport" else "4x6",
-        "remove_bg": BG_ENABLED and "remove_bg" in request.form,
+        "photo_type": "passport" if cfg["offer_passport"] and request.form.get("photo_type") == "passport" else "4x6",
+        "remove_bg": BG_ENABLED and cfg["offer_bg"] and "remove_bg" in request.form,
         "bg": request.form.get("bg") if request.form.get("bg") in BG_COLOURS else "white",
     }
     oid = secrets.token_urlsafe(12)
@@ -222,7 +238,7 @@ def order(oid):
 def paid(oid):
     o = load(oid)
     txn = request.form.get("txn", "").strip()[:60]
-    if o["status"] in ("unpaid", "rejected") and (txn or request.form.get("cash")):
+    if o["status"] in ("unpaid", "rejected") and (txn or (cfg["allow_cash"] and request.form.get("cash"))):
         o["txn"] = txn or "CASH at counter"
         o["status"] = "checking"
         save(o)
@@ -287,6 +303,21 @@ PRICES = [("price_bw_page", "Black & white page"), ("price_color_page", "Colour 
           ("price_bg_removal", "Background removal, per photo")]
 
 
+TEXTS = [("heading", "Big heading (empty = shop name)", 80), ("welcome_text", "Welcome message", 500),
+         ("notice", "Highlighted notice, e.g. holiday hours", 300), ("footer_text", "Footer: address, phone, hours", 300),
+         ("poster_title", "QR poster title", 60), ("closed_message", "Message when orders are off", 300)]
+SWITCHES = [("accept_orders", "Accept online orders"), ("allow_cash", "Allow cash at the counter"),
+            ("offer_bg", "Offer background removal"), ("offer_passport", "Offer passport photo sheet"),
+            ("show_prices", "Show price list"), ("show_note", "Show 'Note for the shop' box")]
+
+
+@app.route("/logo")
+def logo():
+    if not (HOME_DIR / "logo.png").exists():
+        abort(404)
+    return send_file(HOME_DIR / "logo.png", max_age=0)
+
+
 @app.route("/admin/settings", methods=["GET", "POST"])
 @admin_only
 def settings():
@@ -298,6 +329,21 @@ def settings():
             new["shop_name"] = request.form["shop_name"].strip()[:60]
             if not new["shop_name"] or new["delete_after_days"] < 1 or any(new[k] < 0 for k, _ in PRICES):
                 raise ValueError
+            for key, _, limit in TEXTS:
+                new[key] = request.form.get(key, "").strip()[:limit]
+            for key, _ in SWITCHES:
+                new[key] = key in request.form
+            for key in ("main_color", "page_color"):
+                new[key] = request.form.get(key, cfg[key])
+                if not re.fullmatch("#[0-9a-fA-F]{6}", new[key]):
+                    raise ValueError
+            logo_file = request.files.get("logo")
+            logo_image = None
+            if logo_file and logo_file.filename:
+                try:
+                    logo_image = Image.open(logo_file.stream).convert("RGBA")
+                except Exception:
+                    raise ValueError
             upload = request.files.get("qr")
             if upload and upload.filename:
                 try:
@@ -306,13 +352,18 @@ def settings():
                     raise ValueError
                 picture.thumbnail((1200, 1200))
                 picture.save(HOME_DIR / "payment_qr.png")
+            if "remove_logo" in request.form:
+                (HOME_DIR / "logo.png").unlink(missing_ok=True)
+            if logo_image:
+                logo_image.thumbnail((600, 600))
+                logo_image.save(HOME_DIR / "logo.png")
             cfg.update(new)
             CFG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
             message = "Saved."
         except (KeyError, ValueError):
-            error = "Not saved. Use whole numbers for prices, at least 1 day, and a picture for the QR."
+            error = "Not saved. Use whole numbers for prices, at least 1 day, and pictures for the logo and QR."
     has_qr = any((f / n).exists() for f in (HOME_DIR, BASE) for n in ("payment_qr.png", "payment_qr.jpg"))
-    return render_template("settings.html", prices=PRICES, message=message, error=error, has_qr=has_qr)
+    return render_template("settings.html", prices=PRICES, texts=TEXTS, switches=SWITCHES, message=message, error=error, has_qr=has_qr)
 
 
 @app.route("/admin/qr.png")
