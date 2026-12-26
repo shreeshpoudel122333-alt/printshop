@@ -1,5 +1,5 @@
 """Print shop: customer scans QR, uploads, pays; shop confirms, then prints."""
-import io, json, os, re, secrets, shutil, sqlite3, time, uuid
+import csv, io, json, os, re, secrets, shutil, sqlite3, time, uuid
 from functools import wraps
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from PIL import Image, ImageOps
 from pypdf import PdfReader
 from rembg import new_session, remove
 
+from lang import NE
 from pages import PAGES
 
 BASE = Path(__file__).parent
@@ -45,6 +46,14 @@ DEFAULTS = {
     "offer_passport": True,
     "show_prices": True,
     "show_note": True,
+    "price_a3_bw": 10,
+    "price_a3_color": 30,
+    "offer_a3": False,
+    "offer_both_sides": True,
+    "offer_nepali": True,
+    "extra_services": "",
+    "wifi_name": "",
+    "wifi_password": "",
 }
 cfg = dict(DEFAULTS)
 if CFG_FILE.exists():
@@ -165,8 +174,26 @@ def price(item, opts):
     if item["image"]:
         each = cfg["price_passport_sheet"] if opts["photo_type"] == "passport" else cfg["price_photo_4x6"]
         return each * copies + (cfg["price_bg_removal"] if item["removed"] else 0)
-    rate = cfg["price_color_page"] if opts["colour"] == "color" else cfg["price_bw_page"]
+    size = "a3_" if opts["paper"] == "A3" else ""
+    colour = "color" if opts["colour"] == "color" else "bw"
+    rate = cfg[f"price_a3_{colour}"] if size else cfg[f"price_{colour}_page"]
     return rate * item["pages"] * copies
+
+
+def extras():
+    """Owner-defined services, one 'Name = price' per line."""
+    found = []
+    for line in cfg["extra_services"].splitlines():
+        name, sep, cost = line.rpartition("=")
+        if sep and name.strip() and cost.strip().isdecimal():
+            found.append((name.strip(), int(cost)))
+    return found
+
+
+def next_token():
+    with db() as con:
+        rows = con.execute("SELECT body FROM orders").fetchall()
+    return f"{max([int(json.loads(r[0])['token']) for r in rows], default=0) + 1:03d}"
 
 
 def whole(value, high):
@@ -189,7 +216,8 @@ def admin_only(view):
 
 @app.context_processor
 def common():
-    return {"cfg": cfg, "bg_enabled": BG_ENABLED and cfg["offer_bg"], "has_logo": (HOME_DIR / "logo.png").exists()}
+    nepali = cfg["offer_nepali"] and session.get("lang") == "ne"
+    return {"T": lambda text: NE.get(text, text) if nepali else text, "nepali": nepali, "extras": extras(), "cfg": cfg, "bg_enabled": BG_ENABLED and cfg["offer_bg"], "has_logo": (HOME_DIR / "logo.png").exists()}
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -210,6 +238,8 @@ def home():
         "photo_type": "passport" if cfg["offer_passport"] and request.form.get("photo_type") == "passport" else "4x6",
         "remove_bg": BG_ENABLED and cfg["offer_bg"] and "remove_bg" in request.form,
         "bg": request.form.get("bg") if request.form.get("bg") in BG_COLOURS else "white",
+        "paper": "A3" if cfg["offer_a3"] and request.form.get("paper") == "A3" else "A4",
+        "sides": "both" if cfg["offer_both_sides"] and request.form.get("sides") == "both" else "one",
     }
     oid = secrets.token_urlsafe(12)
     folder = DATA / oid
@@ -221,10 +251,10 @@ def home():
         return render_template("home.html", error=str(e)), 400
     for item in items:
         item["cost"] = price(item, opts)
-    with db() as con:
-        number = con.execute("SELECT COUNT(*) FROM orders").fetchone()[0] + 1
-    save({"id": oid, "created": time.time(), "token": f"{number:03d}", "phone": phone, "opts": opts,
-          "items": items, "total": sum(i["cost"] for i in items), "status": "unpaid", "txn": "",
+    chosen = request.form.getlist("extra")
+    services = [{"name": n, "cost": c * opts["copies"]} for n, c in extras() if n in chosen]
+    save({"id": oid, "created": time.time(), "token": next_token(), "services": services, "phone": phone, "opts": opts,
+          "items": items, "total": sum(i["cost"] for i in items + services), "status": "unpaid", "txn": "",
           "note": request.form.get("note", "").strip()[:300]})
     return redirect(url_for("order", oid=oid))
 
@@ -280,7 +310,59 @@ def login():
 def admin():
     with db() as con:
         rows = con.execute("SELECT body FROM orders ORDER BY created DESC").fetchall()
-    return render_template("admin.html", orders=[json.loads(r[0]) for r in rows])
+    orders = [json.loads(r[0]) for r in rows]
+    midnight = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+    today = [o for o in orders if o["created"] >= midnight]
+    stats = {"orders": len(today), "sales": sum(o["total"] for o in today if o["status"] in ("paid", "ready")),
+             "waiting": sum(o["status"] == "checking" for o in orders)}
+    find = request.args.get("find", "").strip().lstrip("#")
+    if find:
+        orders = [o for o in orders if find in o["phone"] or find in o["token"]]
+    return render_template("admin.html", orders=orders, stats=stats, find=find)
+
+
+@app.route("/admin/orders.csv")
+@admin_only
+def export():
+    with db() as con:
+        rows = con.execute("SELECT body FROM orders ORDER BY created").fetchall()
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["Token", "Date", "Phone", "Total Rs", "Status", "Transaction"])
+    safe = lambda v: "'" + v if v[:1] in ("=", "+", "-", "@") else v
+    for o in (json.loads(r[0]) for r in rows):
+        writer.writerow([o["token"], time.strftime("%Y-%m-%d %H:%M", time.localtime(o["created"])),
+                         safe(o["phone"]), o["total"], o["status"], safe(o["txn"])])
+    return send_file(io.BytesIO(out.getvalue().encode("utf-8-sig")), mimetype="text/csv",
+                     as_attachment=True, download_name="orders.csv")
+
+
+@app.route("/lang/<code>")
+def language(code):
+    session["lang"] = "ne" if code == "ne" else "en"
+    return redirect(url_for("home"))
+
+
+@app.post("/order/<oid>/cancel")
+def cancel(oid):
+    if load(oid)["status"] in ("unpaid", "rejected"):
+        shutil.rmtree(DATA / oid, ignore_errors=True)
+        with db() as con:
+            con.execute("DELETE FROM orders WHERE id=?", (oid,))
+    return redirect(url_for("home"))
+
+
+@app.route("/admin/wifi.png")
+@admin_only
+def wifi_png():
+    if not cfg["wifi_name"]:
+        abort(404)
+    esc = lambda v: re.sub(r'([\\;,:"])', r"\\\1", v)
+    kind = "WPA" if cfg["wifi_password"] else "nopass"
+    buf = io.BytesIO()
+    qrcode.make(f"WIFI:T:{kind};S:{esc(cfg['wifi_name'])};P:{esc(cfg['wifi_password'])};;", box_size=10).save(buf, "PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png", max_age=0)
 
 
 @app.post("/admin/<oid>/<action>")
@@ -300,15 +382,21 @@ def act(oid, action):
 
 PRICES = [("price_bw_page", "Black & white page"), ("price_color_page", "Colour page"),
           ("price_photo_4x6", "4×6 photo"), ("price_passport_sheet", "Passport sheet (8 photos)"),
-          ("price_bg_removal", "Background removal, per photo")]
+          ("price_bg_removal", "Background removal, per photo"),
+          ("price_a3_bw", "A3 black & white page"), ("price_a3_color", "A3 colour page")]
 
 
 TEXTS = [("heading", "Big heading (empty = shop name)", 80), ("welcome_text", "Welcome message", 500),
          ("notice", "Highlighted notice, e.g. holiday hours", 300), ("footer_text", "Footer: address, phone, hours", 300),
-         ("poster_title", "QR poster title", 60), ("closed_message", "Message when orders are off", 300)]
+         ("poster_title", "QR poster title", 60), ("closed_message", "Message when orders are off", 300),
+         ("extra_services", "Extra services, one per line, like: Lamination = 50", 1000),
+         ("wifi_name", "Shop Wi-Fi name (adds a Wi-Fi QR to the poster)", 32),
+         ("wifi_password", "Shop Wi-Fi password", 63)]
 SWITCHES = [("accept_orders", "Accept online orders"), ("allow_cash", "Allow cash at the counter"),
             ("offer_bg", "Offer background removal"), ("offer_passport", "Offer passport photo sheet"),
-            ("show_prices", "Show price list"), ("show_note", "Show 'Note for the shop' box")]
+            ("show_prices", "Show price list"), ("show_note", "Show 'Note for the shop' box"),
+            ("offer_a3", "Offer A3 paper"), ("offer_both_sides", "Offer printing on both sides"),
+            ("offer_nepali", "Let customers choose Nepali")]
 
 
 @app.route("/logo")

@@ -18,6 +18,7 @@ img.preview{max-width:100%;max-height:260px;border:1px solid #ddd;display:block;
 
 HOME = """{% extends "layout.html" %}{% block body %}
 {% if has_logo %}<img class="logo" src="{{ url_for('logo') }}" alt="{{ cfg.shop_name }}">{% endif %}
+{% if cfg.offer_nepali %}<p style="text-align:right"><a href="{{ url_for('language', code='en' if nepali else 'ne') }}">{{ 'English' if nepali else 'नेपाली' }}</a></p>{% endif %}
 <h1>{{ cfg.heading or cfg.shop_name }}</h1>
 {% if cfg.welcome_text %}<p class="text">{{ cfg.welcome_text }}</p>{% endif %}
 {% if cfg.notice %}<p class="card text"><b>{{ cfg.notice }}</b></p>{% endif %}
@@ -27,17 +28,20 @@ HOME = """{% extends "layout.html" %}{% block body %}
 {% if not cfg.accept_orders %}<p class="card text">{{ cfg.closed_message }}</p>{% else %}
 <form class="card" method="post" enctype="multipart/form-data"
  onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Uploading and processing, please wait…'">
-<label>Files (photo, PDF, Word)</label><input type="file" name="files" multiple required accept=".jpg,.jpeg,.png,.webp,.pdf,.doc,.docx">
-<label>Phone number</label><input name="phone" type="tel" required maxlength="20">
-<label>Copies of each</label><input name="copies" type="number" value="1" min="1" max="100">
-<label>Document colour</label><select name="colour"><option value="bw">Black &amp; white</option><option value="color">Colour</option></select>
-<label>Pages in each Word file (skip for PDF and photos)</label><input name="word_pages" type="number" value="1" min="1">
-<label>Photo type</label><select name="photo_type"><option value="4x6">4×6 photo</option>{% if cfg.offer_passport %}<option value="passport">Passport size (8 on one sheet)</option>{% endif %}</select>
-{% if bg_enabled %}<label><input type="checkbox" name="remove_bg">Remove photo background automatically</label>
-<label>New background colour</label><select name="bg"><option value="white">White</option><option value="blue">Blue</option><option value="red">Red</option></select>{% endif %}
-{% if cfg.show_note %}<label>Note for the shop</label><textarea name="note" maxlength="300"></textarea>{% endif %}
-<button class="wide">Upload and see price</button>
-<p class="muted">Your files are deleted after {{ cfg.delete_after_days }} days.</p>
+<label>{{ T('Files (photo, PDF, Word)') }}</label><input type="file" name="files" multiple required accept=".jpg,.jpeg,.png,.webp,.pdf,.doc,.docx">
+<label>{{ T('Phone number') }}</label><input name="phone" type="tel" required maxlength="20">
+<label>{{ T('Copies of each') }}</label><input name="copies" type="number" value="1" min="1" max="100">
+<label>{{ T('Document colour') }}</label><select name="colour"><option value="bw">{{ T('Black & white') }}</option><option value="color">{{ T('Colour') }}</option></select>
+<label>{{ T('Pages in each Word file (skip for PDF and photos)') }}</label><input name="word_pages" type="number" value="1" min="1">
+{% if cfg.offer_a3 %}<label>{{ T('Paper size') }}</label><select name="paper"><option>A4</option><option>A3</option></select>{% endif %}
+{% if cfg.offer_both_sides %}<label>{{ T('Printed sides') }}</label><select name="sides"><option value="one">{{ T('One side') }}</option><option value="both">{{ T('Both sides') }}</option></select>{% endif %}
+{% if extras %}<label>{{ T('Extra services') }}</label>{% for name, cost in extras %}<label><input type="checkbox" name="extra" value="{{ name }}">{{ name }} (Rs {{ cost }})</label>{% endfor %}{% endif %}
+<label>{{ T('Photo type') }}</label><select name="photo_type"><option value="4x6">{{ T('4×6 photo') }}</option>{% if cfg.offer_passport %}<option value="passport">{{ T('Passport size (8 on one sheet)') }}</option>{% endif %}</select>
+{% if bg_enabled %}<label><input type="checkbox" name="remove_bg">{{ T('Remove photo background automatically') }}</label>
+<label>{{ T('New background colour') }}</label><select name="bg"><option value="white">{{ T('White') }}</option><option value="blue">{{ T('Blue') }}</option><option value="red">{{ T('Red') }}</option></select>{% endif %}
+{% if cfg.show_note %}<label>{{ T('Note for the shop') }}</label><textarea name="note" maxlength="300"></textarea>{% endif %}
+<button class="wide">{{ T('Upload and see price') }}</button>
+<p class="muted">{{ T('Days until your files are deleted:') }} {{ cfg.delete_after_days }}</p>
 </form>{% endif %}
 {% if cfg.footer_text %}<p class="muted text" style="text-align:center">{{ cfg.footer_text }}</p>{% endif %}{% endblock %}"""
 
@@ -48,20 +52,21 @@ ORDER = """{% extends "layout.html" %}
 <span class="muted">{% if not i.image %}({{ i.pages }} page(s)){% endif %}</span></p>
 {% if i.image %}<img class="preview" src="{{ url_for('file', oid=o.id, n=loop.index0) }}" alt="Print preview">{% endif %}
 {% if i.note %}<p class="muted">{{ i.note }}</p>{% endif %}{% endfor %}
-<p class="total">Total: Rs {{ o.total }}</p></div>
+{% for x in o.get('services', []) %}<p>{{ x.name }} — Rs {{ x.cost }}</p>{% endfor %}
+<p class="total">{{ T('Total') }}: Rs {{ o.total }}</p></div>
 <div class="card">
 {% if o.status in ['unpaid','rejected'] %}
 {% if o.status == 'rejected' %}<p class="error">Payment not found. Check the transaction ID and send it again.</p>{% endif %}
-<p>Scan and pay <b>Rs {{ o.total }}</b>. Write <b>{{ o.token }}</b> in the remarks.</p>
+<p>{{ T('Scan and pay') }} <b>Rs {{ o.total }}</b>. {{ T('Write this number in the remarks:') }} <b>{{ o.token }}</b></p>
 <img class="preview" src="{{ url_for('shop_qr') }}" alt="Shop payment QR (ask at the counter)">
 <form method="post" action="{{ url_for('paid', oid=o.id) }}">
-<label>Transaction ID</label><input name="txn" maxlength="60">
-<button class="wide">I have paid</button>
-{% if cfg.allow_cash %}<button class="wide plain" name="cash" value="1">I will pay cash at the counter</button>{% endif %}</form>
-<p><a href="{{ url_for('home') }}">Not happy with the preview? Upload again</a></p>
-{% elif o.status == 'checking' %}<p>⏳ Waiting for the shop to confirm your payment. Keep this page open.</p>
-{% elif o.status == 'paid' %}<p>✅ Payment confirmed. Your order is being printed.</p>
-{% else %}<p>🎉 Ready! Collect it with token #{{ o.token }}.</p>{% endif %}
+<label>{{ T('Transaction ID') }}</label><input name="txn" maxlength="60">
+<button class="wide">{{ T('I have paid') }}</button>
+{% if cfg.allow_cash %}<button class="wide plain" name="cash" value="1">{{ T('I will pay cash at the counter') }}</button>{% endif %}</form>
+<form method="post" action="{{ url_for('cancel', oid=o.id) }}"><button class="wide bad">{{ T('Cancel and upload again') }}</button></form>
+{% elif o.status == 'checking' %}<p>⏳ {{ T('Waiting for the shop to confirm your payment. Keep this page open.') }}</p>
+{% elif o.status == 'paid' %}<p>✅ {{ T('Payment confirmed. Your order is being printed.') }}</p>
+{% else %}<p>🎉 {{ T('Ready! Collect it with your token number.') }}</p>{% endif %}
 </div>{% endblock %}"""
 
 LOGIN = """{% extends "layout.html" %}{% block body %}<form class="card" method="post"><h1>Shop login</h1>
@@ -69,11 +74,16 @@ LOGIN = """{% extends "layout.html" %}{% block body %}<form class="card" method=
 <button class="wide">Log in</button></form>{% endblock %}"""
 
 ADMIN = """{% extends "layout.html" %}
-{% block head %}<meta http-equiv="refresh" content="15">{% endblock %}
-{% block body %}<h1>Orders</h1><p><a class="btn" href="{{ url_for('poster') }}">Print QR poster</a>
-<a class="btn plain" href="{{ url_for('settings') }}">Settings</a></p>
+{% block body %}<h1>Orders</h1>
+<div class="card">Today: <b>{{ stats.orders }}</b> orders · <b>Rs {{ stats.sales }}</b> confirmed · <b id="waiting">{{ stats.waiting }}</b> waiting for you</div><p><a class="btn" href="{{ url_for('poster') }}">Print QR poster</a>
+<a class="btn plain" href="{{ url_for('settings') }}">Settings</a>
+<a class="btn plain" href="{{ url_for('export') }}">Download list</a>
+<button class="plain" id="sound">Turn sound on</button></p>
+<form><input name="find" value="{{ find }}" placeholder="Search phone or token, then press Enter"></form><div id="orders">
 {% for o in orders %}<div class="card"><b>#{{ o.token }}</b> · {{ o.phone }} · Rs {{ o.total }} · <b>{{ o.status|upper }}</b>
 <p class="muted">{{ o.opts.copies }} copies · {{ 'colour' if o.opts.colour=='color' else 'B&W' }} · {{ o.opts.photo_type }}
+· {{ o.opts.get('paper','A4') }} · {{ 'both sides' if o.opts.get('sides')=='both' else 'one side' }}
+{% for x in o.get('services', []) %}· <b>{{ x.name }}</b>{% endfor %}
 {% if o.txn %}· Txn: {{ o.txn }}{% endif %}{% if o.note %}<br>Note: {{ o.note }}{% endif %}</p>
 {% for i in o['items'] %}<p>{{ i.name }} — {{ i.pages }} page(s)
 {% if o.status in ['paid','ready'] %}<a href="{{ url_for('file', oid=o.id, n=loop.index0) }}" target="_blank">Open to print</a>{% endif %}</p>{% endfor %}
@@ -81,12 +91,27 @@ ADMIN = """{% extends "layout.html" %}
 {% for a,text,css in buttons.get(o.status, []) + [('delete','Delete','plain')] %}
 <form method="post" action="{{ url_for('act', oid=o.id, action=a) }}" style="display:inline">
 <input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="{{ css }}">{{ text }}</button></form>{% endfor %}
-</div>{% else %}<p>No orders yet.</p>{% endfor %}{% endblock %}"""
+</div>{% else %}<p>No orders found.</p>{% endfor %}</div>
+<script>
+var audio, known = {{ stats.waiting }};
+document.getElementById('sound').onclick = function(){ audio = new AudioContext(); this.textContent = 'Sound is on'; beep(); };
+function beep(){ if(!audio) return; var o = audio.createOscillator(); o.connect(audio.destination); o.frequency.value = 880; o.start(); o.stop(audio.currentTime + 0.4); }
+setInterval(function(){ fetch(location.href).then(function(r){ return r.text(); }).then(function(t){
+  var page = new DOMParser().parseFromString(t, 'text/html');
+  if(!page.getElementById('orders')) { location.reload(); return; }
+  var now = +page.getElementById('waiting').textContent;
+  if(now > known) beep();
+  known = now;
+  document.getElementById('orders').innerHTML = page.getElementById('orders').innerHTML;
+  document.getElementById('waiting').textContent = now;
+}); }, 10000);
+</script>{% endblock %}"""
 
 POSTER = """{% extends "layout.html" %}{% block body %}<div class="card" style="text-align:center">
 <h1 style="font-size:2rem">{{ cfg.shop_name }}</h1>{% if has_logo %}<img class="logo" src="{{ url_for('logo') }}" alt="">{% endif %}<h2>{{ cfg.poster_title }}</h2>
 <img src="{{ url_for('qr_png') }}" style="width:80%" alt="QR code">
-<p>Upload → Pay → Collect</p><p class="muted">{{ link }}</p>
+<p>Upload → Pay → Collect</p>
+{% if cfg.wifi_name %}<h3>First join our Wi-Fi: {{ cfg.wifi_name }}</h3><img src="{{ url_for('wifi_png') }}" style="width:45%" alt="Wi-Fi QR code">{% endif %}<p class="muted">{{ link }}</p>
 <button class="noprint" onclick="print()">Print poster</button></div>{% endblock %}"""
 
 SETTINGS = """{% extends "layout.html" %}{% block body %}<h1>Settings</h1>
