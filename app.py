@@ -282,6 +282,39 @@ def act(oid, action):
     return redirect(url_for("admin"))
 
 
+PRICES = [("price_bw_page", "Black & white page"), ("price_color_page", "Colour page"),
+          ("price_photo_4x6", "4×6 photo"), ("price_passport_sheet", "Passport sheet (8 photos)"),
+          ("price_bg_removal", "Background removal, per photo")]
+
+
+@app.route("/admin/settings", methods=["GET", "POST"])
+@admin_only
+def settings():
+    message = error = None
+    if request.method == "POST":
+        try:
+            new = {key: int(request.form[key]) for key, _ in PRICES}
+            new["delete_after_days"] = int(request.form["delete_after_days"])
+            new["shop_name"] = request.form["shop_name"].strip()[:60]
+            if not new["shop_name"] or new["delete_after_days"] < 1 or any(new[k] < 0 for k, _ in PRICES):
+                raise ValueError
+            upload = request.files.get("qr")
+            if upload and upload.filename:
+                try:
+                    picture = Image.open(upload.stream).convert("RGB")
+                except Exception:
+                    raise ValueError
+                picture.thumbnail((1200, 1200))
+                picture.save(HOME_DIR / "payment_qr.png")
+            cfg.update(new)
+            CFG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            message = "Saved."
+        except (KeyError, ValueError):
+            error = "Not saved. Use whole numbers for prices, at least 1 day, and a picture for the QR."
+    has_qr = any((f / n).exists() for f in (HOME_DIR, BASE) for n in ("payment_qr.png", "payment_qr.jpg"))
+    return render_template("settings.html", prices=PRICES, message=message, error=error, has_qr=has_qr)
+
+
 @app.route("/admin/qr.png")
 @admin_only
 def qr_png():

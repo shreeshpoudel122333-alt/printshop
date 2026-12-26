@@ -65,7 +65,8 @@ LOGIN = """{% extends "layout.html" %}{% block body %}<form class="card" method=
 
 ADMIN = """{% extends "layout.html" %}
 {% block head %}<meta http-equiv="refresh" content="15">{% endblock %}
-{% block body %}<h1>Orders</h1><p><a class="btn" href="{{ url_for('poster') }}">Print QR poster</a></p>
+{% block body %}<h1>Orders</h1><p><a class="btn" href="{{ url_for('poster') }}">Print QR poster</a>
+<a class="btn plain" href="{{ url_for('settings') }}">Settings</a></p>
 {% for o in orders %}<div class="card"><b>#{{ o.token }}</b> · {{ o.phone }} · Rs {{ o.total }} · <b>{{ o.status|upper }}</b>
 <p class="muted">{{ o.opts.copies }} copies · {{ 'colour' if o.opts.colour=='color' else 'B&W' }} · {{ o.opts.photo_type }}
 {% if o.txn %}· Txn: {{ o.txn }}{% endif %}{% if o.note %}<br>Note: {{ o.note }}{% endif %}</p>
@@ -83,5 +84,18 @@ POSTER = """{% extends "layout.html" %}{% block body %}<div class="card" style="
 <p>Upload → Pay → Collect</p><p class="muted">{{ link }}</p>
 <button class="noprint" onclick="print()">Print poster</button></div>{% endblock %}"""
 
-PAGES = {"layout.html": LAYOUT, "home.html": HOME, "order.html": ORDER, "login.html": LOGIN,
+SETTINGS = """{% extends "layout.html" %}{% block body %}<h1>Settings</h1>
+<p><a href="{{ url_for('admin') }}">← Back to orders</a></p>
+{% if message %}<p class="card">✅ {{ message }}</p>{% endif %}{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<form class="card" method="post" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label>Shop name</label><input name="shop_name" value="{{ cfg.shop_name }}" required maxlength="60">
+{% for key, text in prices %}<label>{{ text }} (Rs)</label><input type="number" min="0" name="{{ key }}" value="{{ cfg[key] }}" required>{% endfor %}
+<label>Delete customer files after (days)</label><input type="number" min="1" name="delete_after_days" value="{{ cfg.delete_after_days }}" required>
+<label>Payment QR (eSewa / Khalti / Fonepay)</label>
+{% if has_qr %}<img class="preview" src="{{ url_for('shop_qr') }}" alt="Current payment QR">{% else %}<p class="muted">No QR uploaded yet.</p>{% endif %}
+<input type="file" name="qr" accept=".png,.jpg,.jpeg">
+<button class="wide">Save</button></form>{% endblock %}"""
+
+PAGES = {"settings.html": SETTINGS, "layout.html": LAYOUT, "home.html": HOME, "order.html": ORDER, "login.html": LOGIN,
          "admin.html": ADMIN, "poster.html": POSTER}
