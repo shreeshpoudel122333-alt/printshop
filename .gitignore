@@ -1,0 +1,5 @@
+config.json
+data/
+payment_qr.*
+__pycache__/
+*.zip

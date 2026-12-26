@@ -1,0 +1,305 @@
+"""Print shop: customer scans QR, uploads, pays; shop confirms, then prints."""
+import io, json, os, secrets, shutil, sqlite3, time, uuid
+from functools import wraps
+from pathlib import Path
+
+import qrcode
+from flask import Flask, abort, redirect, render_template, request, send_file, session, url_for
+from jinja2 import DictLoader
+from PIL import Image, ImageOps
+from pypdf import PdfReader
+from rembg import new_session, remove
+
+from pages import PAGES
+
+BASE = Path(__file__).parent
+# On a host such as Render, set DATA_DIR to the persistent disk so orders and settings survive restarts.
+HOME_DIR = Path(os.environ.get("DATA_DIR") or BASE)
+DATA = HOME_DIR / "data"
+DATA.mkdir(parents=True, exist_ok=True)
+CFG_FILE = HOME_DIR / "config.json"
+
+DEFAULTS = {
+    "shop_name": "My Stationery Shop",
+    "public_url": "",
+    "admin_password": "",
+    "secret_key": "",
+    "price_bw_page": 5,
+    "price_color_page": 15,
+    "price_photo_4x6": 30,
+    "price_passport_sheet": 100,
+    "price_bg_removal": 20,
+    "delete_after_days": 3,
+    "model": "u2net",
+}
+cfg = dict(DEFAULTS)
+if CFG_FILE.exists():
+    cfg.update(json.loads(CFG_FILE.read_text(encoding="utf-8")))
+# Environment variables override the settings file.
+for key, env in (("shop_name", "SHOP_NAME"), ("public_url", "PUBLIC_URL"), ("admin_password", "ADMIN_PASSWORD"),
+                 ("secret_key", "SECRET_KEY"), ("model", "BG_MODEL")):
+    cfg[key] = os.environ.get(env) or cfg[key]
+cfg["public_url"] = cfg["public_url"] or os.environ.get("RENDER_EXTERNAL_URL", "")
+BG_ENABLED = os.environ.get("BG_REMOVAL", "on") != "off"
+if not cfg["admin_password"]:
+    cfg["admin_password"] = secrets.token_urlsafe(8)
+if not cfg["secret_key"]:
+    cfg["secret_key"] = secrets.token_hex(32)
+CFG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+app = Flask(__name__)
+app.secret_key = cfg["secret_key"]
+app.config.update(MAX_CONTENT_LENGTH=40 * 1024 * 1024, SESSION_COOKIE_SAMESITE="Lax")
+app.jinja_loader = DictLoader(PAGES)
+Image.MAX_IMAGE_PIXELS = 40_000_000
+
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+DOC_EXT = {".pdf", ".doc", ".docx"}
+BG_COLOURS = {"white": (255, 255, 255), "blue": (67, 142, 219), "red": (204, 0, 0)}
+_model = None
+
+
+def db():
+    con = sqlite3.connect(DATA / "orders.db", timeout=20)
+    con.execute("CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, created REAL, body TEXT)")
+    return con
+
+
+def save(order):
+    with db() as con:
+        con.execute("REPLACE INTO orders VALUES (?,?,?)", (order["id"], order["created"], json.dumps(order)))
+
+
+def load(oid):
+    with db() as con:
+        row = con.execute("SELECT body FROM orders WHERE id=?", (oid,)).fetchone()
+    if not row:
+        abort(404)
+    return json.loads(row[0])
+
+
+def cleanup():
+    limit = time.time() - cfg["delete_after_days"] * 86400
+    with db() as con:
+        for (oid,) in con.execute("SELECT id FROM orders WHERE created<?", (limit,)).fetchall():
+            shutil.rmtree(DATA / oid, ignore_errors=True)
+            con.execute("DELETE FROM orders WHERE id=?", (oid,))
+
+
+def cut_out(img):
+    global _model
+    if _model is None:
+        _model = new_session(cfg["model"])
+    return remove(img, session=_model).convert("RGBA")
+
+
+def passport_sheet(photo):
+    """Eight 35x45 mm photos on a 4x6 inch sheet at 300 dpi."""
+    w, h = 413, 531
+    one = ImageOps.fit(photo, (w, h), Image.LANCZOS, centering=(0.5, 0.2))
+    sheet = Image.new("RGB", (1800, 1200), "white")
+    for row in range(2):
+        for col in range(4):
+            sheet.paste(one, (40 + col * (w + 22), 46 + row * (h + 46)))
+    return sheet
+
+
+def process(upload, folder, opts):
+    name = Path(upload.filename).name
+    ext = Path(name).suffix.lower()
+    if ext not in IMAGE_EXT | DOC_EXT:
+        raise ValueError(f"{name}: this file type is not accepted.")
+    stored = uuid.uuid4().hex
+    original = folder / (stored + ext)
+    upload.save(original)
+    item = {"name": name, "original": original.name, "print": original.name, "image": ext in IMAGE_EXT,
+            "pages": 1, "removed": False, "note": ""}
+    if ext in IMAGE_EXT:
+        try:
+            img = ImageOps.exif_transpose(Image.open(original)).convert("RGBA")
+        except Exception:
+            raise ValueError(f"{name}: this photo could not be opened.")
+        img.thumbnail((3000, 3000))
+        flat = Image.new("RGB", img.size, "white")
+        flat.paste(img, mask=img.split()[3])
+        if opts["remove_bg"]:
+            try:
+                cut = cut_out(flat)
+                flat = Image.new("RGB", cut.size, BG_COLOURS[opts["bg"]])
+                flat.paste(cut, mask=cut.split()[3])
+                item["removed"] = True
+            except Exception:
+                app.logger.exception("background removal failed")
+                item["note"] = "Background could not be removed. The original will be printed."
+        if opts["photo_type"] == "passport":
+            flat = passport_sheet(flat)
+        item["print"] = stored + "_print.jpg"
+        flat.save(folder / item["print"], quality=95, dpi=(300, 300))
+    elif ext == ".pdf":
+        try:
+            item["pages"] = len(PdfReader(original).pages)
+        except Exception:
+            raise ValueError(f"{name}: this PDF is damaged or password protected.")
+    else:
+        item["pages"] = opts["word_pages"]
+        item["note"] = "Word file: the shop will check the page count."
+    return item
+
+
+def price(item, opts):
+    copies = opts["copies"]
+    if item["image"]:
+        each = cfg["price_passport_sheet"] if opts["photo_type"] == "passport" else cfg["price_photo_4x6"]
+        return each * copies + (cfg["price_bg_removal"] if item["removed"] else 0)
+    rate = cfg["price_color_page"] if opts["colour"] == "color" else cfg["price_bw_page"]
+    return rate * item["pages"] * copies
+
+
+def whole(value, high):
+    try:
+        return max(1, min(int(value), high))
+    except (TypeError, ValueError):
+        return 1
+
+
+def admin_only(view):
+    @wraps(view)
+    def inner(*args, **kwargs):
+        if not session.get("admin"):
+            return redirect(url_for("login"))
+        if request.method == "POST" and request.form.get("csrf") != session.get("csrf"):
+            abort(400)
+        return view(*args, **kwargs)
+    return inner
+
+
+@app.context_processor
+def common():
+    return {"cfg": cfg, "bg_enabled": BG_ENABLED}
+
+
+@app.route("/", methods=["GET", "POST"])
+def home():
+    if request.method == "GET":
+        return render_template("home.html", error=None)
+    cleanup()
+    files = [f for f in request.files.getlist("files") if f.filename]
+    phone = request.form.get("phone", "").strip()[:20]
+    if not files or len(files) > 10 or not phone:
+        return render_template("home.html", error="Add your phone number and 1 to 10 files."), 400
+    opts = {
+        "copies": whole(request.form.get("copies"), 100),
+        "word_pages": whole(request.form.get("word_pages"), 500),
+        "colour": "color" if request.form.get("colour") == "color" else "bw",
+        "photo_type": "passport" if request.form.get("photo_type") == "passport" else "4x6",
+        "remove_bg": BG_ENABLED and "remove_bg" in request.form,
+        "bg": request.form.get("bg") if request.form.get("bg") in BG_COLOURS else "white",
+    }
+    oid = secrets.token_urlsafe(12)
+    folder = DATA / oid
+    folder.mkdir()
+    try:
+        items = [process(f, folder, opts) for f in files]
+    except ValueError as e:
+        shutil.rmtree(folder)
+        return render_template("home.html", error=str(e)), 400
+    for item in items:
+        item["cost"] = price(item, opts)
+    with db() as con:
+        number = con.execute("SELECT COUNT(*) FROM orders").fetchone()[0] + 1
+    save({"id": oid, "created": time.time(), "token": f"{number:03d}", "phone": phone, "opts": opts,
+          "items": items, "total": sum(i["cost"] for i in items), "status": "unpaid", "txn": "",
+          "note": request.form.get("note", "").strip()[:300]})
+    return redirect(url_for("order", oid=oid))
+
+
+@app.route("/order/<oid>")
+def order(oid):
+    return render_template("order.html", o=load(oid))
+
+
+@app.post("/order/<oid>/paid")
+def paid(oid):
+    o = load(oid)
+    txn = request.form.get("txn", "").strip()[:60]
+    if o["status"] in ("unpaid", "rejected") and (txn or request.form.get("cash")):
+        o["txn"] = txn or "CASH at counter"
+        o["status"] = "checking"
+        save(o)
+    return redirect(url_for("order", oid=oid))
+
+
+@app.route("/file/<oid>/<int:n>")
+def file(oid, n):
+    o = load(oid)
+    if n >= len(o["items"]):
+        abort(404)
+    item = o["items"][n]
+    return send_file(DATA / oid / item["print"])
+
+
+@app.route("/shop-qr")
+def shop_qr():
+    for path in (folder / name for folder in (HOME_DIR, BASE) for name in ("payment_qr.png", "payment_qr.jpg")):
+        if path.exists():
+            return send_file(path)
+    abort(404)
+
+
+@app.route("/admin/login", methods=["GET", "POST"])
+def login():
+    error = None
+    if request.method == "POST":
+        if secrets.compare_digest(request.form.get("password", "").encode(), cfg["admin_password"].encode()):
+            session["admin"] = True
+            session["csrf"] = secrets.token_hex(16)
+            return redirect(url_for("admin"))
+        time.sleep(2)
+        error = "Wrong password."
+    return render_template("login.html", error=error)
+
+
+@app.route("/admin")
+@admin_only
+def admin():
+    with db() as con:
+        rows = con.execute("SELECT body FROM orders ORDER BY created DESC").fetchall()
+    return render_template("admin.html", orders=[json.loads(r[0]) for r in rows])
+
+
+@app.post("/admin/<oid>/<action>")
+@admin_only
+def act(oid, action):
+    o = load(oid)
+    moves = {"confirm": ("checking", "paid"), "reject": ("checking", "rejected"), "ready": ("paid", "ready")}
+    if action == "delete":
+        shutil.rmtree(DATA / oid, ignore_errors=True)
+        with db() as con:
+            con.execute("DELETE FROM orders WHERE id=?", (oid,))
+    elif action in moves and o["status"] == moves[action][0]:
+        o["status"] = moves[action][1]
+        save(o)
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/qr.png")
+@admin_only
+def qr_png():
+    buf = io.BytesIO()
+    qrcode.make(cfg["public_url"] or request.url_root, box_size=14).save(buf, "PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png")
+
+
+@app.route("/admin/poster")
+@admin_only
+def poster():
+    return render_template("poster.html", link=cfg["public_url"] or request.url_root)
+
+
+if __name__ == "__main__":
+    from waitress import serve
+    port = int(os.environ.get("PORT", 8000))
+    print(f"\nCustomer page:  http://localhost:{port}/\nShop dashboard: http://localhost:{port}/admin"
+          f"\nPassword:       {cfg['admin_password']}\n")
+    serve(app, host="0.0.0.0", port=port, threads=4)
