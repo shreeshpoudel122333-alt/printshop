@@ -23,7 +23,7 @@ HOME = """{% extends "layout.html" %}{% block body %}
 {% if cfg.welcome_text %}<p class="text">{{ cfg.welcome_text }}</p>{% endif %}
 {% if cfg.notice %}<p class="card text"><b>{{ cfg.notice }}</b></p>{% endif %}
 {% if cfg.show_prices %}<p class="muted">Black &amp; white Rs {{ cfg.price_bw_page }}/page · Colour Rs {{ cfg.price_color_page }}/page ·
-4×6 photo Rs {{ cfg.price_photo_4x6 }}{% if cfg.offer_passport %} · 8 passport photos Rs {{ cfg.price_passport_sheet }}{% endif %}{% if bg_enabled %} · Background removal Rs {{ cfg.price_bg_removal }}/photo{% endif %}</p>{% endif %}
+4×6 photo Rs {{ cfg.price_photo_4x6 }}{% if cfg.offer_a4_photos %} · A4 photo paper Rs {{ cfg.price_a4_photo_paper }} · A4 photo on normal paper Rs {{ cfg.price_a4_plain_photo }}{% endif %}{% if cfg.offer_passport %} · 8 passport photos Rs {{ cfg.price_passport_sheet }}{% endif %}{% if bg_enabled %} · Background removal Rs {{ cfg.price_bg_removal }}/photo{% endif %}</p>{% endif %}
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
 {% if not cfg.accept_orders %}<p class="card text">{{ cfg.closed_message }}</p>{% else %}
 <form class="card" method="post" enctype="multipart/form-data"
@@ -36,7 +36,8 @@ HOME = """{% extends "layout.html" %}{% block body %}
 {% if cfg.offer_a3 %}<label>{{ T('Paper size') }}</label><select name="paper"><option>A4</option><option>A3</option></select>{% endif %}
 {% if cfg.offer_both_sides %}<label>{{ T('Printed sides') }}</label><select name="sides"><option value="one">{{ T('One side') }}</option><option value="both">{{ T('Both sides') }}</option></select>{% endif %}
 {% if extras %}<label>{{ T('Extra services') }}</label>{% for name, cost in extras %}<label><input type="checkbox" name="extra" value="{{ name }}">{{ name }} (Rs {{ cost }})</label>{% endfor %}{% endif %}
-<label>{{ T('Photo type') }}</label><select name="photo_type"><option value="4x6">{{ T('4×6 photo') }}</option>{% if cfg.offer_passport %}<option value="passport">{{ T('Passport size (8 on one sheet)') }}</option>{% endif %}</select>
+<label>{{ T('Photo type') }}</label><select name="photo_type"><option value="4x6">{{ T('4×6 photo') }}</option>{% if cfg.offer_a4_photos %}<option value="a4_photo">{{ T('A4 on photo paper') }}</option><option value="a4_plain">{{ T('A4 on normal paper') }}</option>{% endif %}
+{% if cfg.offer_passport %}<option value="passport">{{ T('Passport size (8 on one sheet)') }}</option>{% endif %}</select>
 {% if bg_enabled %}<label><input type="checkbox" name="remove_bg">{{ T('Remove photo background automatically') }}</label>
 <label>{{ T('New background colour') }}</label><select name="bg"><option value="white">{{ T('White') }}</option><option value="blue">{{ T('Blue') }}</option><option value="red">{{ T('Red') }}</option></select>{% endif %}
 {% if cfg.show_note %}<label>{{ T('Note for the shop') }}</label><textarea name="note" maxlength="300"></textarea>{% endif %}
@@ -81,7 +82,7 @@ ADMIN = """{% extends "layout.html" %}
 <button class="plain" id="sound">Turn sound on</button></p>
 <form><input name="find" value="{{ find }}" placeholder="Search phone or token, then press Enter"></form><div id="orders">
 {% for o in orders %}<div class="card"><b>#{{ o.token }}</b> · {{ o.phone }} · Rs {{ o.total }} · <b>{{ o.status|upper }}</b>
-<p class="muted">{{ o.opts.copies }} copies · {{ 'colour' if o.opts.colour=='color' else 'B&W' }} · {{ o.opts.photo_type }}
+<p class="muted">{{ o.opts.copies }} copies · {{ 'colour' if o.opts.colour=='color' else 'B&W' }} · <b>Photo: {{ {'4x6':'4×6', 'passport':'passport sheet', 'a4_photo':'A4 PHOTO PAPER', 'a4_plain':'A4 normal paper'}[o.opts.photo_type] }}</b>
 · {{ o.opts.get('paper','A4') }} · {{ 'both sides' if o.opts.get('sides')=='both' else 'one side' }}
 {% for x in o.get('services', []) %}· <b>{{ x.name }}</b>{% endfor %}
 {% if o.txn %}· Txn: {{ o.txn }}{% endif %}{% if o.note %}<br>Note: {{ o.note }}{% endif %}</p>

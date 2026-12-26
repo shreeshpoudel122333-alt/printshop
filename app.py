@@ -49,6 +49,9 @@ DEFAULTS = {
     "price_a3_bw": 10,
     "price_a3_color": 30,
     "offer_a3": False,
+    "offer_a4_photos": True,
+    "price_a4_photo_paper": 100,
+    "price_a4_plain_photo": 30,
     "offer_both_sides": True,
     "offer_nepali": True,
     "extra_services": "",
@@ -127,6 +130,19 @@ def passport_sheet(photo):
     return sheet
 
 
+PHOTO_PRICES = {"4x6": "price_photo_4x6", "passport": "price_passport_sheet",
+                "a4_photo": "price_a4_photo_paper", "a4_plain": "price_a4_plain_photo"}
+
+
+def a4_page(photo):
+    """The whole photo, centred on an A4 page at 300 dpi, turned to suit its shape."""
+    size = (3508, 2480) if photo.width > photo.height else (2480, 3508)
+    page = Image.new("RGB", size, "white")
+    fitted = ImageOps.contain(photo, (size[0] - 120, size[1] - 120), Image.LANCZOS)
+    page.paste(fitted, ((size[0] - fitted.width) // 2, (size[1] - fitted.height) // 2))
+    return page
+
+
 def process(upload, folder, opts):
     name = Path(upload.filename).name
     ext = Path(name).suffix.lower()
@@ -156,6 +172,8 @@ def process(upload, folder, opts):
                 item["note"] = "Background could not be removed. The original will be printed."
         if opts["photo_type"] == "passport":
             flat = passport_sheet(flat)
+        elif opts["photo_type"].startswith("a4"):
+            flat = a4_page(flat)
         item["print"] = stored + "_print.jpg"
         flat.save(folder / item["print"], quality=95, dpi=(300, 300))
     elif ext == ".pdf":
@@ -172,7 +190,7 @@ def process(upload, folder, opts):
 def price(item, opts):
     copies = opts["copies"]
     if item["image"]:
-        each = cfg["price_passport_sheet"] if opts["photo_type"] == "passport" else cfg["price_photo_4x6"]
+        each = cfg[PHOTO_PRICES[opts["photo_type"]]]
         return each * copies + (cfg["price_bg_removal"] if item["removed"] else 0)
     size = "a3_" if opts["paper"] == "A3" else ""
     colour = "color" if opts["colour"] == "color" else "bw"
@@ -194,6 +212,14 @@ def next_token():
     with db() as con:
         rows = con.execute("SELECT body FROM orders").fetchall()
     return f"{max([int(json.loads(r[0])['token']) for r in rows], default=0) + 1:03d}"
+
+
+def photo_choice(value):
+    if value == "passport" and cfg["offer_passport"]:
+        return value
+    if value in ("a4_photo", "a4_plain") and cfg["offer_a4_photos"]:
+        return value
+    return "4x6"
 
 
 def whole(value, high):
@@ -235,7 +261,7 @@ def home():
         "copies": whole(request.form.get("copies"), 100),
         "word_pages": whole(request.form.get("word_pages"), 500),
         "colour": "color" if request.form.get("colour") == "color" else "bw",
-        "photo_type": "passport" if cfg["offer_passport"] and request.form.get("photo_type") == "passport" else "4x6",
+        "photo_type": photo_choice(request.form.get("photo_type")),
         "remove_bg": BG_ENABLED and cfg["offer_bg"] and "remove_bg" in request.form,
         "bg": request.form.get("bg") if request.form.get("bg") in BG_COLOURS else "white",
         "paper": "A3" if cfg["offer_a3"] and request.form.get("paper") == "A3" else "A4",
@@ -383,6 +409,7 @@ def act(oid, action):
 PRICES = [("price_bw_page", "Black & white page"), ("price_color_page", "Colour page"),
           ("price_photo_4x6", "4×6 photo"), ("price_passport_sheet", "Passport sheet (8 photos)"),
           ("price_bg_removal", "Background removal, per photo"),
+          ("price_a4_photo_paper", "A4 photo on photo paper"), ("price_a4_plain_photo", "A4 photo on normal paper"),
           ("price_a3_bw", "A3 black & white page"), ("price_a3_color", "A3 colour page")]
 
 
@@ -395,7 +422,7 @@ TEXTS = [("heading", "Big heading (empty = shop name)", 80), ("welcome_text", "W
 SWITCHES = [("accept_orders", "Accept online orders"), ("allow_cash", "Allow cash at the counter"),
             ("offer_bg", "Offer background removal"), ("offer_passport", "Offer passport photo sheet"),
             ("show_prices", "Show price list"), ("show_note", "Show 'Note for the shop' box"),
-            ("offer_a3", "Offer A3 paper"), ("offer_both_sides", "Offer printing on both sides"),
+            ("offer_a3", "Offer A3 paper"), ("offer_a4_photos", "Offer A4 size photos"), ("offer_both_sides", "Offer printing on both sides"),
             ("offer_nepali", "Let customers choose Nepali")]
 
 

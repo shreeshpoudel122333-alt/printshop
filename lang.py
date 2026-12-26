@@ -14,6 +14,8 @@ NE = {
     "Extra services": "थप सेवाहरू",
     "Photo type": "फोटोको प्रकार",
     "4×6 photo": "४×६ फोटो",
+    "A4 on photo paper": "A4 फोटो पेपरमा",
+    "A4 on normal paper": "A4 साधारण कागजमा",
     "Passport size (8 on one sheet)": "पासपोर्ट साइज (एक पानामा ८ वटा)",
     "Remove photo background automatically": "फोटोको पृष्ठभूमि आफैँ हटाउनुहोस्",
     "New background colour": "नयाँ पृष्ठभूमिको रङ",
